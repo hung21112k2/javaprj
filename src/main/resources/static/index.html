@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <title>Player Evaluation</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link href="https://cdn.jsdelivr.net/npm/bootswatch@5.3.3/dist/lux/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+<div class="container py-4">
+    <h3 class="mb-3">Players</h3>
+
+    <div id="errorBox" class="alert alert-danger d-none"></div>
+
+    <form id="form" class="row g-2 mb-4">
+        <input type="hidden" id="playerId">
+        <div class="col-md-3"><input id="name" class="form-control" placeholder="Name" autocomplete="off"></div>
+        <div class="col-md-3"><input id="fullName" class="form-control" placeholder="Full name" autocomplete="off"></div>
+        <div class="col-md-2"><input id="age" class="form-control" placeholder="Age" inputmode="numeric" autocomplete="off"></div>
+        <div class="col-md-2">
+            <select id="indexId" class="form-select"></select>
+        </div>
+        <div class="col-md-2">
+            <input id="indexValue" class="form-control" placeholder="Value" inputmode="decimal" autocomplete="off">
+            <div id="rangeHint" class="form-text"></div>
+        </div>
+        <div class="col-12 d-flex gap-2">
+            <button class="btn btn-primary" id="btnSave">Save</button>
+            <button type="button" class="btn btn-secondary" id="btnClear">Clear</button>
+        </div>
+    </form>
+
+    <table class="table table-bordered bg-white">
+        <thead><tr>
+            <th>ID</th><th>Name</th><th>Full name</th><th>Age</th><th>Indexer</th><th>Value</th><th width="170">Actions</th>
+        </tr></thead>
+        <tbody id="tbody"></tbody>
+    </table>
+</div>
+
+<script>
+    const $ = id => document.getElementById(id);
+    let submitting = false;
+
+    function showError(msg){
+        const box = $('errorBox');
+        if(!msg){ box.classList.add('d-none'); box.innerHTML=''; return; }
+        box.classList.remove('d-none');
+        box.innerHTML = msg;
+    }
+
+    function updateRangeHint(){
+        const sel = $('indexId');
+        if(!sel || sel.selectedOptions.length === 0) { $('rangeHint').innerText = ''; return; }
+        const opt = sel.selectedOptions[0];
+        const min = Number(opt.dataset.min);
+        const max = Number(opt.dataset.max);
+        $('rangeHint').innerText = `Nhập giá trị trong khoảng [${min} ~ ${max}]`;
+        // đặt step động: accurate 0~1 có thể là số thập phân
+        $('indexValue').setAttribute('step', 'any');
+    }
+
+    async function loadIndexers(){
+        try{
+            const res = await fetch('/api/indexers', {cache:'no-store'});
+            if(!res.ok) throw new Error('HTTP '+res.status);
+            const data = await res.json();
+            const sel = $('indexId');
+            if(!Array.isArray(data) || data.length === 0){
+                sel.innerHTML = '<option value="">-- No indexers --</option>';
+                updateRangeHint();
+                return;
+            }
+            sel.innerHTML = data.map(i =>
+                `<option value="${i.id}" data-min="${i.valueMin}" data-max="${i.valueMax}">
+         ${i.name} [${i.valueMin}~${i.valueMax}]
+       </option>`
+            ).join('');
+            sel.value = data[0].id;         // mặc định chọn cái đầu
+            updateRangeHint();
+        }catch(err){
+            showError('Không tải được Indexers: ' + err.message);
+        }
+    }
+
+    async function loadPlayers(){
+        try{
+            const res = await fetch('/api/players', {cache:'no-store'});
+            if(!res.ok) throw new Error('HTTP '+res.status);
+            const data = await res.json();
+            $('tbody').innerHTML = data.map(p => `
+      <tr>
+        <td>${p.id}</td><td>${p.name}</td><td>${p.fullName}</td><td>${p.age}</td>
+        <td>${p.indexerName}</td><td>${p.indexValue ?? ''}</td>
+        <td>
+          <button class="btn btn-sm btn-warning" onclick='edit(${JSON.stringify(p)})'>Edit</button>
+          <button class="btn btn-sm btn-danger" onclick='del(${p.id})'>Delete</button>
+        </td>
+      </tr>`).join('');
+        }catch(err){
+            showError('Không tải được Players: ' + err.message);
+        }
+    }
+
+    function edit(p){
+        showError('');
+        $('playerId').value = p.id;
+        $('name').value = p.name;
+        $('fullName').value = p.fullName;
+        $('age').value = p.age;
+        $('indexId').value = p.indexId;
+        updateRangeHint();
+        $('indexValue').value = p.indexValue ?? '';
+        window.scrollTo({top:0, behavior:'smooth'});
+    }
+
+    async function del(id){
+        if(!confirm('Delete this player?')) return;
+        showError('');
+        const res = await fetch('/api/players/'+id, {method:'DELETE'});
+        if(!res.ok){
+            let msg = await res.text();
+            try{ const j = JSON.parse(msg); msg = j.error || msg; }catch{}
+            showError(`Error ${res.status}: ${msg}`);
+            return;
+        }
+        await loadPlayers();
+    }
+
+    $('btnClear').onclick = () => {
+        showError('');
+        $('form').reset();
+        $('playerId').value='';
+        if ($('indexId').options.length > 0) {
+            $('indexId').selectedIndex = 0;
+            updateRangeHint();
+        }
+    };
+
+    $('indexId').addEventListener('change', updateRangeHint);
+
+    // SUBMIT với validate client + chống double-submit
+    $('form').addEventListener('submit', async (e)=>{
+        e.preventDefault();
+        if (submitting) return;
+        submitting = true;
+        $('btnSave').setAttribute('disabled', 'disabled');
+        showError('');
+
+        const name = $('name').value.trim();
+        const fullName = $('fullName').value.trim();
+        const age = $('age').value.trim();
+        const idxStr = $('indexId').value.trim();
+        const valStr = $('indexValue').value.trim();
+
+        if(!name){ showError('Name is required'); gotoDone(); return; }
+        if(!fullName){ showError('Full name is required'); gotoDone(); return; }
+        if(!age){ showError('Age is required'); gotoDone(); return; }
+        if(!/^\d+$/.test(age)){ showError('Age phải là số nguyên'); gotoDone(); return; }
+        if(!idxStr){ showError('Please choose an Indexer'); gotoDone(); return; }
+        if(valStr === '' || Number.isNaN(Number(valStr))){ showError('Index Value phải là số'); gotoDone(); return; }
+
+        // kiểm tra theo khoảng min~max của indexer đang chọn
+        const opt = $('indexId').selectedOptions[0];
+        const min = Number(opt.dataset.min), max = Number(opt.dataset.max);
+        const v = Number(valStr);
+        if (v < min || v > max){ showError(`Index Value phải trong khoảng [${min} ~ ${max}]`); gotoDone(); return; }
+
+        const body = { name, fullName, age, indexId: parseInt(idxStr, 10), indexValue: v };
+        const id = $('playerId').value;
+
+        try{
+            const res = await fetch('/api/players' + (id? '/'+id : ''), {
+                method: id? 'PUT':'POST',
+                headers:{'Content-Type':'application/json'},
+                body: JSON.stringify(body)
+            });
+            if(!res.ok){
+                let msg = await res.text();
+                try { const j = JSON.parse(msg); msg = j.error || msg; } catch {}
+                showError(`Error ${res.status}: ${msg}`);
+                gotoDone(); return;
+            }
+            $('btnClear').click();
+            await loadPlayers();
+        }catch(err){
+            showError('Network error: ' + err.message);
+        }finally{
+            gotoDone();
+        }
+    });
+
+    function gotoDone(){
+        submitting = false;
+        $('btnSave').removeAttribute('disabled');
+    }
+
+    loadIndexers().then(loadPlayers);
+</script>
+</body>
+</html>
